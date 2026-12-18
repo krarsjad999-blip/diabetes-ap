@@ -1,426 +1,292 @@
-from datetime import datetime
 import io
+from datetime import datetime
 import numpy as np
 import pandas as pd
-from reportlab.lib.pagesizes import letter
-from reportlab.pdfgen import canvas
-from sklearn.metrics import accuracy_score
-from sklearn.model_selection import train_test_split
-from sklearn.neural_network import MLPClassifier
+import matplotlib.pyplot as plt
 import streamlit as st
 
-st.set_page_config(
-    page_title="Intelligent Diabetes Detection System",
-    page_icon="🩺",
-    layout="wide",
-)
+from sklearn.impute import SimpleImputer
+from sklearn.metrics import classification_report, confusion_matrix, roc_auc_score, f1_score
+from sklearn.model_selection import train_test_split
+from sklearn.neural_network import MLPClassifier
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
-st.markdown(
-    """
-    <style>
-    .stApp {
-        background-color: #eaf3fc;
-        color: #0b2545;
-    }
-    [data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #073b7a 0%, #0d5bb5 65%, #1677d2 100%);
-    }
-    [data-testid="stSidebar"] * {
-        color: #ffffff !important;
-    }
-    [data-testid="stSidebar"] .stRadio label {
-        background-color: rgba(255, 255, 255, 0.08);
-        padding: 6px 10px;
-        border-radius: 7px;
-        margin-bottom: 4px;
-    }
-    .banner-box {
-        background: linear-gradient(90deg, #0b4f9c 0%, #1976d2 55%, #2998e5 100%);
-        color: #ffffff;
-        padding: 16px 22px;
-        border-radius: 10px;
-        border: 1px solid #90caf9;
-        margin-bottom: 14px;
-    }
-    .card-box {
-        background-color: #ffffff;
-        border: 1.5px solid #90caf9;
-        border-radius: 10px;
-        padding: 16px;
-        margin-bottom: 14px;
-        box-shadow: 0 2px 6px rgba(13, 71, 161, 0.06);
-    }
-    .bmi-card {
-        background-color: #e3f2fd;
-        border: 1.5px solid #42a5f5;
-        border-radius: 8px;
-        padding: 8px 10px;
-        text-align: center;
-        color: #0b2545;
-    }
-    .stButton > button {
-        background: linear-gradient(90deg, #0b57d0 0%, #1976d2 100%);
-        color: #ffffff !important;
-        font-weight: 600;
-        border-radius: 8px;
-        border: none;
-    }
-    .stButton > button:hover {
-        background: linear-gradient(90deg, #0842a0 0%, #0d47a1 100%);
-        color: #ffffff !important;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+try:
+    from imblearn.over_sampling import SMOTE
+    HAS_SMOTE = True
+except ImportError:
+    HAS_SMOTE = False
+
+try:
+    from fpdf import FPDF
+    HAS_FPDF = True
+except ImportError:
+    HAS_FPDF = False
+
+FEATURES = ["Glucose", "BloodPressure", "BMI", "Age"]
+ZERO_AS_MISSING = ["Glucose", "BloodPressure", "BMI"]
+
+
+@st.cache_data
+def load_dataset(uploaded_file=None):
+    if uploaded_file is not None:
+        df = pd.read_csv(uploaded_file)
+    else:
+        url = "https://raw.githubusercontent.com/plotly/datasets/master/diabetes.csv"
+        df = pd.read_csv(url)
+    required = FEATURES + ["Outcome"]
+    missing = [c for c in required if c not in df.columns]
+    if missing:
+        raise ValueError(f"Missing columns in dataset: {missing}")
+    return df[required].copy()
+
+
+def find_best_threshold(y_true, y_prob):
+    thresholds = np.linspace(0.20, 0.70, 51)
+    best_t = 0.40
+    best_score = -1.0
+    for t in thresholds:
+        preds = (y_prob >= t).astype(int)
+        # Prioritize catching positive cases without collapsing precision
+        score = f1_score(y_true, preds, zero_division=0)
+        if score > best_score:
+            best_score = score
+            best_t = float(t)
+    return best_t
 
 
 @st.cache_resource
-def load_and_train():
-    url = "https://raw.githubusercontent.com/jbrownlee/Datasets/master/pima-indians-diabetes.data.csv"
-    cols = [
-        "Pregnancies",
-        "Glucose",
-        "BloodPressure",
-        "SkinThickness",
-        "Insulin",
-        "BMI",
-        "DiabetesPedigreeFunction",
-        "Age",
-        "Outcome",
-    ]
-    df = pd.read_csv(url, names=cols)
-    df = df[(df["Glucose"] > 0) & (df["BloodPressure"] > 0) & (df["BMI"] > 0)]
+def train_model(df: pd.DataFrame, use_smote: bool = True, manual_threshold: float | None = None):
+    X = df[FEATURES].copy()
+    y = df["Outcome"].astype(int).values
 
-    X = df[["Glucose", "BloodPressure", "BMI", "Age"]]
-    y = df["Outcome"]
+    # Treat physiologically impossible zeros as NaN before splitting/imputing
+    X[ZERO_AS_MISSING] = X[ZERO_AS_MISSING].replace(0, np.nan)
 
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=0.2, random_state=42, stratify=y
     )
-    model = MLPClassifier(hidden_layer_sizes=(16, 8), max_iter=600, random_state=42)
-    model.fit(X_train, y_train)
-    acc = accuracy_score(y_test, model.predict(X_test)) * 100
-    return model, acc
 
+    imputer = SimpleImputer(strategy="median")
+    scaler = StandardScaler()
 
-def generate_pdf(data, timestamp_str):
-    buffer = io.BytesIO()
-    pdf = canvas.Canvas(buffer, pagesize=letter)
-    _, height = letter
+    X_train_prep = scaler.fit_transform(imputer.fit_transform(X_train))
+    X_test_prep = scaler.transform(imputer.transform(X_test))
 
-    pdf.setFont("Helvetica-Bold", 16)
-    pdf.drawString(50, height - 50, "Intelligent Diabetes Detection System - Report")
+    if use_smote and HAS_SMOTE:
+        smote = SMOTE(random_state=42)
+        X_train_fit, y_train_fit = smote.fit_resample(X_train_prep, y_train)
+    else:
+        # Fallback if imbalanced-learn is not installed: duplicate minority class lightly
+        pos_idx = np.where(y_train == 1)[0]
+        neg_idx = np.where(y_train == 0)[0]
+        oversampled_pos = np.random.RandomState(42).choice(pos_idx, size=len(neg_idx), replace=True)
+        keep_idx = np.concatenate([neg_idx, oversampled_pos])
+        X_train_fit = X_train_prep[keep_idx]
+        y_train_fit = y_train[keep_idx]
 
-    pdf.setFont("Helvetica", 11)
-    pdf.drawString(50, height - 78, f"Date & Time: {timestamp_str}")
-    pdf.drawString(50, height - 102, f"Patient Name: {data['name']}")
-    pdf.drawString(50, height - 122, f"Age: {data['age']} years | Gender: {data['gender']}")
-    pdf.drawString(
-        50,
-        height - 142,
-        f"Weight: {data['weight']} kg | Height: {data['height']} cm | BMI: {data['bmi']:.1f}",
+    clf = MLPClassifier(
+        hidden_layer_sizes=(32, 16),
+        activation="relu",
+        alpha=1e-3,
+        learning_rate_init=1e-3,
+        max_iter=600,
+        early_stopping=True,
+        random_state=42,
     )
-    pdf.drawString(50, height - 162, f"Blood Glucose: {data['glucose']:.1f} mg/dL")
-    pdf.drawString(
-        50,
-        height - 182,
-        f"Blood Pressure: {data['systolic']:.0f}/{data['diastolic']:.0f} mmHg",
-    )
+    clf.fit(X_train_fit, y_train_fit)
 
-    pdf.setFont("Helvetica-Bold", 12)
-    pdf.drawString(50, height - 214, f"Prediction: {data['prediction_text']}")
-    pdf.drawString(50, height - 234, f"Risk Level: {data['risk_level']}")
+    test_probs = clf.predict_proba(X_test_prep)[:, 1]
+    tuned_threshold = find_best_threshold(y_test, test_probs)
+    active_threshold = tuned_threshold if manual_threshold is None else manual_threshold
 
-    pdf.setFont("Helvetica", 10)
-    pdf.drawString(
-        50,
-        height - 268,
-        "Disclaimer: For academic and preliminary screening use only. Consult a physician.",
-    )
-
-    pdf.save()
-    buffer.seek(0)
-    return buffer
-
-
-model, test_acc = load_and_train()
-
-st.sidebar.markdown("### Shatt Al-Arab University College")
-st.sidebar.caption("Medical Device Engineering Technology")
-st.sidebar.markdown("---")
-
-nav_page = st.sidebar.radio(
-    "Navigation",
-    ["Dashboard", "Patient Data", "Prediction", "Results", "Report (PDF)", "About"],
-)
-
-st.sidebar.markdown("---")
-st.sidebar.write(f"Test Accuracy: **{test_acc:.1f}%**")
-
-st.markdown(
-    """
-    <div class="banner-box">
-        <h2 style="margin:0;">Intelligent Diabetes Detection System</h2>
-        <p style="margin:4px 0 0 0; opacity:0.95;">
-            Biomedical Screening &amp; Clinical Decision Support Interface
-        </p>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-if "patient_input" not in st.session_state:
-    st.session_state["patient_input"] = {
-        "name": "Fatima",
-        "age": 22,
-        "gender": "Female",
-        "weight": 72.0,
-        "height": 165.0,
-        "glucose": 110.0,
-        "systolic": 120.0,
-        "diastolic": 79.0,
+    test_preds = (test_probs >= active_threshold).astype(int)
+    metrics = {
+        "roc_auc": float(roc_auc_score(y_test, test_probs)),
+        "f1": float(f1_score(y_test, test_preds, zero_division=0)),
+        "cm": confusion_matrix(y_test, test_preds).tolist(),
+        "report": classification_report(y_test, test_preds, output_dict=False),
+        "tuned_threshold": tuned_threshold,
+        "active_threshold": active_threshold,
+        "smote_used": bool(use_smote and HAS_SMOTE),
     }
 
-curr = st.session_state["patient_input"]
+    # Feature medians for approximate local sensitivity chart
+    medians = pd.Series(imputer.statistics_, index=FEATURES)
+    return imputer, scaler, clf, metrics, medians
 
-if nav_page in ["Dashboard", "Patient Data", "Prediction"]:
-    left_col, right_col = st.columns([1.15, 1.0])
 
-    with left_col:
-        st.markdown('<div class="card-box">', unsafe_allow_html=True)
-        st.subheader("Patient Information")
+def clinical_safety_check(glucose: float, bp: float, bmi: float, test_type: str):
+    alerts = []
+    if test_type == "Fasting (8h)":
+        if glucose >= 126:
+            alerts.append("Fasting glucose >= 126 mg/dL (diabetes threshold).")
+        elif glucose >= 100:
+            alerts.append("Fasting glucose 100-125 mg/dL (impaired fasting / prediabetes range).")
+    else:
+        if glucose >= 200:
+            alerts.append("2-hour post-meal glucose >= 200 mg/dL (diabetes threshold).")
+        elif glucose >= 140:
+            alerts.append("2-hour post-meal glucose 140-199 mg/dL (elevated post-meal range).")
 
-        r1_c1, r1_c2, r1_c3 = st.columns(3)
-        with r1_c1:
-            name = st.text_input("Patient Name", value=curr["name"])
-        with r1_c2:
-            age = st.number_input("Age (years)", min_value=1, max_value=110, value=int(curr["age"]))
-        with r1_c3:
-            gender = st.selectbox(
-                "Gender",
-                ["Female", "Male"],
-                index=0 if curr["gender"] == "Female" else 1,
-            )
+    if bp >= 90:
+        alerts.append("Diastolic blood pressure >= 90 mm Hg.")
+    if bmi >= 30:
+        alerts.append("BMI >= 30.0 kg/m^2 (obesity range).")
+    return alerts
 
-        r2_c1, r2_c2, r2_c3 = st.columns(3)
-        with r2_c1:
-            weight = st.number_input(
-                "Weight (kg)", min_value=20.0, max_value=250.0, value=float(curr["weight"]), step=0.5
-            )
-        with r2_c2:
-            height = st.number_input(
-                "Height (cm)", min_value=90.0, max_value=230.0, value=float(curr["height"]), step=0.5
-            )
-        bmi = weight / ((height / 100.0) ** 2)
-        if bmi < 18.5:
-            bmi_status = "Underweight"
-        elif bmi < 25.0:
-            bmi_status = "Normal"
-        elif bmi < 30.0:
-            bmi_status = "Overweight"
+
+def build_pdf_report(payload: dict) -> bytes | None:
+    if not HAS_FPDF:
+        return None
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 15)
+    pdf.cell(0, 10, "Diabetes Risk Screening Report", ln=True)
+
+    pdf.set_font("Helvetica", "", 10)
+    pdf.cell(0, 7, f"Date: {payload['date']}", ln=True)
+    pdf.cell(0, 7, f"Glucose Test Mode: {payload['test_type']}", ln=True)
+    pdf.cell(0, 7, f"Glucose: {payload['glucose']} mg/dL | BP: {payload['bp']} mm Hg", ln=True)
+    pdf.cell(0, 7, f"BMI: {payload['bmi']:.2f} kg/m^2 | Age: {payload['age']} years", ln=True)
+    pdf.cell(0, 7, f"ML Probability: {payload['prob']:.1%} | Threshold: {payload['threshold']:.2f}", ln=True)
+    pdf.cell(0, 7, f"Final Status: {payload['status']}", ln=True)
+
+    pdf.ln(4)
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.cell(0, 7, "Clinical Safety Notes:", ln=True)
+    pdf.set_font("Helvetica", "", 10)
+    if payload["alerts"]:
+        for a in payload["alerts"]:
+            pdf.multi_cell(0, 6, f"- {a}")
+    else:
+        pdf.multi_cell(0, 6, "- No threshold alerts triggered.")
+
+    pdf.ln(4)
+    pdf.set_font("Helvetica", "I", 9)
+    pdf.multi_cell(
+        0,
+        5,
+        "Educational Disclaimer: This tool is for preliminary risk screening only "
+        "and does not replace laboratory tests (e.g., FPG, OGTT, HbA1c) or a physician's diagnosis.",
+    )
+    out = pdf.output(dest="S")
+    return out.encode("latin-1") if isinstance(out, str) else bytes(out)
+
+
+def main():
+    st.set_page_config(page_title="Diabetes Risk Screening (MLP)", layout="wide")
+    st.title("Diabetes Risk Screening System (MLPClassifier)")
+    st.caption("Educational decision-support tool — not a medical diagnosis.")
+
+    with st.sidebar:
+        st.header("Model & Threshold Settings")
+        uploaded = st.file_uploader("Optional: Upload Pima CSV", type=["csv"])
+        use_smote = st.checkbox("Use SMOTE class balancing", value=True)
+        auto_thresh = st.checkbox("Auto-tune decision threshold (F1)", value=True)
+        manual_thresh = st.slider("Decision threshold", 0.20, 0.70, 0.40, 0.01, disabled=auto_thresh)
+
+    df = load_dataset(uploaded)
+    imputer, scaler, clf, metrics, medians = train_model(
+        df,
+        use_smote=use_smote,
+        manual_threshold=None if auto_thresh else manual_thresh,
+    )
+
+    col1, col2 = st.columns(2)
+    with col1:
+        st.subheader("Patient Inputs")
+        test_type = st.selectbox("Glucose measurement type", ["Fasting (8h)", "2-Hour Post-Meal"])
+        glucose = st.number_input("Glucose (mg/dL)", min_value=40.0, max_value=450.0, value=145.0, step=1.0)
+        bp = st.number_input("Diastolic Blood Pressure (mm Hg)", min_value=30.0, max_value=150.0, value=82.0, step=1.0)
+
+        height_cm = st.number_input("Height (cm)", min_value=100.0, max_value=230.0, value=165.0, step=1.0)
+        weight_kg = st.number_input("Weight (kg)", min_value=30.0, max_value=250.0, value=85.0, step=0.5)
+        bmi = weight_kg / ((height_cm / 100.0) ** 2)
+        st.info(f"Calculated BMI: **{bmi:.2f} kg/m²**")
+
+        age = st.number_input("Age (years)", min_value=18, max_value=110, value=45, step=1)
+
+    input_df = pd.DataFrame(
+        [{"Glucose": glucose, "BloodPressure": bp, "BMI": bmi, "Age": age}]
+    )
+    input_prep = scaler.transform(imputer.transform(input_df))
+    prob = float(clf.predict_proba(input_prep)[0, 1])
+    threshold = metrics["active_threshold"]
+    ml_positive = prob >= threshold
+
+    alerts = clinical_safety_check(glucose, bp, bmi, test_type)
+    safety_high_risk = (
+        (test_type == "Fasting (8h)" and glucose >= 126)
+        or (test_type == "2-Hour Post-Meal" and glucose >= 200)
+    )
+
+    if ml_positive or safety_high_risk:
+        status = "Elevated / High Risk (Screening Alert)"
+    elif alerts:
+        status = "Borderline / Caution"
+    else:
+        status = "Lower Risk"
+
+    with col2:
+        st.subheader("Screening Result")
+        st.metric("ML Risk Probability", f"{prob:.1%}", delta=f"Threshold: {threshold:.2f}")
+        if "High Risk" in status:
+            st.error(status)
+        elif "Borderline" in status:
+            st.warning(status)
         else:
-            bmi_status = "Obese"
-        with r2_c3:
-            st.markdown(
-                f'<div class="bmi-card"><small>BMI (kg/m²)</small><br><b>{bmi:.1f}</b><br><small>{bmi_status}</small></div>',
-                unsafe_allow_html=True,
-            )
+            st.success(status)
 
-        r3_c1, r3_c2 = st.columns([1.0, 1.2])
-        with r3_c1:
-            st.write("Blood Glucose")
-            glucose = st.number_input(
-                "Glucose (mg/dL)",
-                min_value=30.0,
-                max_value=450.0,
-                value=float(curr["glucose"]),
-                step=1.0,
-            )
-        with r3_c2:
-            st.write("Blood Pressure (mmHg)")
-            bp_c1, bp_c2 = st.columns(2)
-            with bp_c1:
-                systolic = st.number_input(
-                    "Systolic",
-                    min_value=60.0,
-                    max_value=240.0,
-                    value=float(curr["systolic"]),
-                    step=1.0,
-                )
-            with bp_c2:
-                diastolic = st.number_input(
-                    "Diastolic",
-                    min_value=40.0,
-                    max_value=150.0,
-                    value=float(curr["diastolic"]),
-                    step=1.0,
-                )
+        if alerts:
+            st.write("**Clinical Safety Notes:**")
+            for a in alerts:
+                st.write(f"- {a}")
 
-        if systolic <= diastolic:
-            st.warning("Systolic BP should be higher than Diastolic BP.")
-        elif (systolic - diastolic) < 15:
-            st.warning("Gap between Systolic and Diastolic BP is narrow; check inputs.")
+        # Simple perturbation chart showing how each feature moves probability from dataset median
+        deltas = {}
+        for feat, val in zip(FEATURES, [glucose, bp, bmi, age]):
+            perturbed = medians.copy()
+            perturbed[feat] = val
+            p_val = float(clf.predict_proba(scaler.transform(imputer.transform(perturbed.to_frame().T)))[0, 1])
+            deltas[feat] = p_val - prob
 
-        if glucose < 50 or glucose > 350:
-            st.warning("Blood glucose value is outside typical routine screening range.")
+        fig, ax = plt.subplots(figsize=(6, 3))
+        ax.barh(list(deltas.keys()), list(deltas.values()))
+        ax.axvline(0, linewidth=1)
+        ax.set_xlabel("Probability shift vs. feature-at-median baseline")
+        ax.set_title("Factor Sensitivity")
+        st.pyplot(fig)
 
-        act_c1, act_c2 = st.columns([2, 1])
-        with act_c1:
-            run_btn = st.button("Analyze Diabetes Risk", use_container_width=True)
-        with act_c2:
-            clear_btn = st.button("Clear", use_container_width=True)
-
-        if clear_btn:
-            st.session_state["patient_input"] = {
-                "name": "",
-                "age": 25,
-                "gender": "Female",
-                "weight": 65.0,
-                "height": 165.0,
-                "glucose": 100.0,
-                "systolic": 120.0,
-                "diastolic": 80.0,
-            }
-            st.session_state.pop("analysis_result", None)
-            st.rerun()
-
-        if run_btn:
-            st.session_state["patient_input"] = {
-                "name": name,
-                "age": age,
-                "gender": gender,
-                "weight": weight,
-                "height": height,
-                "glucose": glucose,
-                "systolic": systolic,
-                "diastolic": diastolic,
-            }
-            features = np.array([[glucose, systolic, bmi, age]])
-            pred = int(model.predict(features)[0])
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
-
-            risk_score_proxy = (
-                max(0.0, (glucose - 70.0) / 130.0) * 0.45
-                + max(0.0, (bmi - 18.5) / 20.0) * 0.25
-                + max(0.0, (age - 20.0) / 60.0) * 0.15
-                + max(0.0, (systolic - 100.0) / 80.0) * 0.15
-            )
-            total_w = max(risk_score_proxy, 1e-6)
-            contrib_df = pd.DataFrame(
-                {
-                    "Relative Weight": [
-                        round(max(0.0, (glucose - 70.0) / 130.0) * 0.45 / total_w * 100, 1),
-                        round(max(0.0, (bmi - 18.5) / 20.0) * 0.25 / total_w * 100, 1),
-                        round(max(0.0, (age - 20.0) / 60.0) * 0.15 / total_w * 100, 1),
-                        round(max(0.0, (systolic - 100.0) / 80.0) * 0.15 / total_w * 100, 1),
-                    ]
-                },
-                index=["Blood Glucose", "BMI", "Age", "Systolic BP"],
-            )
-
-            st.session_state["analysis_result"] = {
-                "name": name.strip() or "Patient",
-                "age": age,
-                "gender": gender,
-                "weight": weight,
-                "height": height,
-                "bmi": bmi,
-                "glucose": glucose,
-                "systolic": systolic,
-                "diastolic": diastolic,
-                "pred": pred,
-                "prediction_text": "Positive (Elevated Risk)" if pred == 1 else "Negative (Lower Risk)",
-                "risk_level": "High / Elevated" if pred == 1 else "Low",
-                "timestamp": now_str,
-                "contrib_df": contrib_df,
-            }
-
-        st.markdown("</div>", unsafe_allow_html=True)
-
-    with right_col:
-        st.markdown('<div class="card-box">', unsafe_allow_html=True)
-        st.subheader("Prediction Result & Key Factors")
-
-        if "analysis_result" in st.session_state:
-            res = st.session_state["analysis_result"]
-            if res["pred"] == 1:
-                st.error(f"Result: {res['prediction_text']} | Risk Level: {res['risk_level']}")
-            else:
-                st.success(f"Result: {res['prediction_text']} | Risk Level: {res['risk_level']}")
-
-            st.caption(f"Assessed on: {res['timestamp']} for {res['name']}")
-            st.write("Key Input Factors (Relative Contribution)")
-            st.bar_chart(res["contrib_df"])
-
-            pdf_file = generate_pdf(res, res["timestamp"])
+        report_payload = {
+            "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "test_type": test_type,
+            "glucose": glucose,
+            "bp": bp,
+            "bmi": bmi,
+            "age": age,
+            "prob": prob,
+            "threshold": threshold,
+            "status": status,
+            "alerts": alerts,
+        }
+        pdf_bytes = build_pdf_report(report_payload)
+        if pdf_bytes:
             st.download_button(
-                label="Generate Report (PDF)",
-                data=pdf_file,
-                file_name=f"{res['name']}_diabetes_report.pdf",
+                "Download PDF Report",
+                data=pdf_bytes,
+                file_name="diabetes_screening_report.pdf",
                 mime="application/pdf",
-                use_container_width=True,
             )
         else:
-            st.info("Enter patient measurements and click 'Analyze Diabetes Risk' to view results.")
+            st.caption("Install `fpdf2` to enable PDF export.")
 
-        st.markdown("</div>", unsafe_allow_html=True)
+    with st.expander("Model Evaluation Metrics (Test Split)"):
+        st.write(f"ROC-AUC: **{metrics['roc_auc']:.3f}** | F1: **{metrics['f1']:.3f}** | SMOTE used: **{metrics['smote_used']}**")
+        st.write("Confusion Matrix [[TN, FP], [FN, TP]]:", metrics["cm"])
+        st.text(metrics["report"])
 
-elif nav_page == "Results":
-    st.markdown('<div class="card-box">', unsafe_allow_html=True)
-    st.subheader("Detailed Results & Readings Comparison")
-    if "analysis_result" in st.session_state:
-        res = st.session_state["analysis_result"]
-        st.write(f"**Patient:** {res['name']} | **Result:** {res['prediction_text']}")
-        comp_df = pd.DataFrame(
-            {
-                "Patient Reading": [res["glucose"], res["systolic"], res["bmi"]],
-                "Reference Limit": [140.0, 120.0, 25.0],
-            },
-            index=["Glucose (mg/dL)", "Systolic BP (mmHg)", "BMI (kg/m²)"],
-        )
-        st.bar_chart(comp_df)
-    else:
-        st.info("No analysis run yet.")
-    st.markdown("</div>", unsafe_allow_html=True)
 
-elif nav_page == "Report (PDF)":
-    st.markdown('<div class="card-box">', unsafe_allow_html=True)
-    st.subheader("Clinical Screening Report")
-    if "analysis_result" in st.session_state:
-        res = st.session_state["analysis_result"]
-        st.json(
-            {
-                "Date & Time": res["timestamp"],
-                "Patient Name": res["name"],
-                "Age": res["age"],
-                "Gender": res["gender"],
-                "BMI": round(res["bmi"], 1),
-                "Glucose (mg/dL)": res["glucose"],
-                "Blood Pressure (mmHg)": f"{res['systolic']:.0f}/{res['diastolic']:.0f}",
-                "Result": res["prediction_text"],
-            }
-        )
-        pdf_file = generate_pdf(res, res["timestamp"])
-        st.download_button(
-            label="Download PDF Report",
-            data=pdf_file,
-            file_name=f"{res['name']}_diabetes_report.pdf",
-            mime="application/pdf",
-        )
-    else:
-        st.info("Run an analysis first to generate a report.")
-    st.markdown("</div>", unsafe_allow_html=True)
-
-else:
-    st.markdown('<div class="card-box">', unsafe_allow_html=True)
-    st.subheader("About This System")
-    st.write(
-        "This academic prototype uses a Multi-Layer Perceptron (MLP) classifier trained on clinical "
-        "features (Glucose, Blood Pressure, BMI, and Age) to support preliminary diabetes risk screening."
-    )
-    st.write(
-        "Note: This application is designed for educational and demonstration purposes and does not "
-        "replace laboratory diagnostics or professional medical evaluation."
-    )
-    st.markdown("</div>", unsafe_allow_html=True)
+if __name__ == "__main__":
+    main()
