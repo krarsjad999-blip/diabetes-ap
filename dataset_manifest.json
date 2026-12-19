@@ -1,0 +1,35 @@
+{
+  "source": "CDC/NCHS NHANES 2017–2018 public-use data",
+  "sources": {
+    "DEMO_J": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/DEMO_J.htm",
+    "BMX_J": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/BMX_J.htm",
+    "BPX_J": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/BPX_J.htm",
+    "GLU_J": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/GLU_J.htm",
+    "GHB_J": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/GHB_J.htm",
+    "DIQ_J": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/DIQ_J.htm"
+  },
+  "raw_sha256": {
+    "DEMO_J": "c0b46e0345ea19404928656277c8b0d10b0cca348a9b2fe4fc3c67e8b7ee73ec",
+    "BMX_J": "8d675e42d8826ac98714b2c3dd4c5138a5e353fb4424f7eff5e6db4a01ce838a",
+    "BPX_J": "f98f1d9a4c18173e715c749b4294f6f1525140d5ad5751316bb17cc038fb3423",
+    "GLU_J": "5b38897d0d7bfbc69dd9ca74ffdaf2f6a9bed5a91d4a7bf46e07f1332cc3379e",
+    "GHB_J": "35f07094573a0061a03ed609a5a363b34eb1b1c7065d1623b43d72e132a8a654",
+    "DIQ_J": "1ecbf5360dfc331d1efbf32198553dc30e9a1f4cff0a907ed30ca72bac797f89"
+  },
+  "csv_sha256": "8035fda8add802f78f827423a0486395c45948206d360721535e56727c265427",
+  "counts": {
+    "survey_records": 9254,
+    "valid_fasting_subsample": 2711,
+    "adult_20_79": 2138,
+    "after_pregnancy_filter": 2112,
+    "cleaned": 1995,
+    "negative": 1599,
+    "positive": 396,
+    "male": 962,
+    "female": 1033
+  },
+  "label": "DIQ010 == 1 OR HbA1c >= 6.5%; DIQ010 2/3 with HbA1c < 6.5% = negative; 7/9 excluded.",
+  "eligibility": "Adults 20–79, positive fasting subsample weight (valid fasting protocol), complete positive measured predictors and HbA1c, valid diabetes questionnaire. Pregnant or unknown pregnancy status excluded among women 20–44; publicly reported status unavailable for other ages.",
+  "bp": "Mean of valid positive paired systolic/diastolic readings; only diastolic is a model predictor.",
+  "survey_note": "Weights used for fasting eligibility, not weighted estimation. Metrics describe the analytic sample only, not US prevalence or clinical performance."
+}
