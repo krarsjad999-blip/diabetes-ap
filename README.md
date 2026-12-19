@@ -1,1 +1,1 @@
-# diabetes-ap
+Intelligent Diabetes Detection System
